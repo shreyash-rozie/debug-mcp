@@ -1,0 +1,237 @@
+import json
+import os
+import time
+
+import pytest
+
+from debug_mcp.components import case as case_mod
+from debug_mcp.components.compare import compare, diff
+from debug_mcp.components.core import fetch, overview, parse_output
+from debug_mcp.config import load
+from debug_mcp.errors import DebugError
+from debug_mcp.query import MISSING, dig, matcher, pack
+from debug_mcp.redact import Redactor
+
+
+def get(ctx, refresh=False, **params):
+    return fetch(ctx, ctx.config.sources["s"], params, refresh)
+
+
+# -- config ---------------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("components=[]", "project is required"),
+        ('project="t"\ncomponents=["nope"]', "unknown component"),
+        ('project="t"\ntypo=1', "unknown setting"),
+        ('project="t"\n[sources.a]\ncommand=["x","{y}"]', "must be the same"),
+        ('project="t"\n[sources.a]\ncommand=["{y}"]\nparams.y={pattern="."}', "fixed program"),
+        ('project="t"\n[sources.a]\ncommand=["x","{y}"]\nparams.y={}', "exactly one"),
+        ('project="t"\n[sources.a]\ncommand=["x"]\ntimeout_s=0', "timeout_s"),
+        ('project="t"\n[sources.a]\ncommand=["x","--password=hunter2hunter2"]', "secret"),
+        ('project="t"\ncomponents=["probe"]', "at least one"),
+    ],
+)
+def test_bad_config(tmp_path, text, message):
+    (tmp_path / "c.toml").write_text(text)
+    with pytest.raises(DebugError, match=message):
+        load(tmp_path / "c.toml")
+
+
+# -- running scripts ------------------------------------------------------------------------
+def test_parameters_cannot_inject(make, tmp_path):
+    ctx = make("import sys,json; print(json.dumps([{'argv': sys.argv[1:]}]))")
+    nasty = f"$(touch {tmp_path}/pwn); `id` {{x}} 'q' \"z\""
+    assert get(ctx, x=nasty)[0]["records"] == [{"argv": [nasty]}]
+    assert not (tmp_path / "pwn").exists()
+    for bad in ("--raw", "a\0b"):
+        with pytest.raises(DebugError):
+            get(ctx, x=bad)
+    with pytest.raises(DebugError, match="unknown parameter"):
+        get(ctx, other="1")
+
+
+def test_failure_and_empty_are_different(make):
+    empty, _ = get(make("print('[]')"))
+    assert "succeeded and returned no records" in overview(empty)
+    with pytest.raises(DebugError, match="FETCH FAILED.*exit 3") as e:
+        get(make("import sys; print('[]'); print('expired login', file=sys.stderr); sys.exit(3)"), True)
+    assert "expired login" in str(e.value)
+    for script in ("", "print('oops')"):
+        with pytest.raises(DebugError):
+            get(make(script), True)
+
+
+def test_timeout_kills_the_whole_group(make):
+    script = "import subprocess,time; subprocess.Popen(['sleep','60']); time.sleep(60)"
+    start = time.time()
+    with pytest.raises(DebugError, match="did not finish"):
+        get(make(script, timeout=1))
+    assert time.time() - start < 8
+
+
+def test_output_cap(tmp_path):
+    from debug_mcp.runner import run
+
+    done = run(["/usr/bin/yes"], tmp_path, 10, max_stdout=100_000)
+    assert done.too_big and len(done.stdout) <= 100_000
+
+
+def test_stdin_is_closed(make):
+    assert get(make("import sys,json; print(json.dumps([sys.stdin.read()]))"))[0]["records"] == [{"value": ""}]
+
+
+def test_snapshot_reuse_and_refresh(make):
+    ctx = make("import time,json; print(json.dumps([{'t': time.time()}]))")
+    first, _ = get(ctx)
+    again, cached = get(ctx)
+    fresh, _ = get(ctx, refresh=True)
+    assert cached and again["id"] == first["id"] != fresh["id"]
+    assert ctx.store.snapshot(first["id"])["records"] == first["records"]
+
+
+def test_files_are_private(make, cache):
+    get(make())
+    for p in cache.rglob("*"):
+        assert p.stat().st_mode & 0o077 == 0, p
+
+
+def test_expiry_keeps_cited(make):
+    ctx = make()
+    old, cited = (ctx.store.add_snapshot([], kind="observed", source="s") for _ in range(2))
+    ctx.store.write("cases", "c0000000000", {"created": 1, "snapshots": [cited["id"]]})
+    for s in (old, cited):
+        os.utime(ctx.store.dir / "snapshots" / f"{s['id']}.json", (1, 1))
+    ctx.store.expire()
+    ctx.store.snapshot(cited["id"])
+    with pytest.raises(DebugError, match="expired"):
+        ctx.store.snapshot(old["id"])
+
+
+def test_ids_cannot_escape(make):
+    with pytest.raises(DebugError):
+        make().store.read("snapshots", "../../x")
+
+
+def test_script_contract():
+    assert parse_output(b'{"summary":"s","records":[1]}') == ("s", [{"value": 1}])
+    assert parse_output(b'{"a":1}') == ("", [{"a": 1}])
+    assert parse_output(b'{"records":[1],"total":9}')[1] == [{"records": [1], "total": 9}]
+
+
+# -- redaction ------------------------------------------------------------------------------
+SECRETS = {
+    "jwt": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abcDEF123_-x",
+    "bearer": "Bearer abcdef0123456789ABCDEF",
+    "aws": "AKIAABCDEFGHIJKLMNOP",
+    "openai": "sk-proj-abcdefghijklmnop1234",
+    "assign": "password=hunter2hunter2",
+    "nested": json.dumps(json.dumps({"api_key": "zzzsecretzzz"})),
+    "url": "postgres://admin:s3cretpw@db/x",
+    "phone": "call +1 (416) 555-0123 or 4165550199",
+}
+LEAKS = "eyJzdWIi abcdef0123456789 AKIAABCD abcdefghijklmnop hunter2 zzzsecret s3cretpw 555-0123 4165550199".split()
+
+
+def test_secrets_never_reach_disk_or_output(make, cache, monkeypatch):
+    monkeypatch.setenv("MY_DB_PASSWORD", "plain-looking-value")
+    record = {**SECRETS, "idToken": "opaque123", "Phone": 4165550123, "env": "plain-looking-value"}
+    ctx = make(f"print({json.dumps({'summary': ' '.join(SECRETS.values()), 'records': [record]})!r})")
+    snap, _ = get(ctx)
+    seen = overview(snap) + "".join(p.read_text() for p in cache.rglob("*.json"))
+    for leak in [*LEAKS, "opaque123", "4165550123", "plain-looking-value"]:
+        assert leak not in seen, leak
+    with pytest.raises(DebugError) as e:
+        get(make(f"import sys; sys.exit({SECRETS['jwt'] + ' ' + SECRETS['assign']!r})"), True)
+    assert "eyJzdWIi" not in str(e.value) and "hunter2" not in str(e.value)
+
+
+def test_redaction_leaves_debug_data_alone():
+    data = {
+        "InputTokens": 1234,
+        "tokens": ["hello"],
+        "EventType": "TOKENS_PLAYED",
+        "Timestamp": "2026-12-22T10:11:12.345678+00:00",
+        "epoch": "1766398272",
+        "epoch_ms": 1766398272123,
+        "CallSid": "CA0123456789abcdef0123456789abcdef",
+        "uuid": "0f8fad5b-d9cb-469f-a165-70867728950e",
+        "price": "123.45",
+        "note": "token expired",
+    }
+    assert Redactor().data(data) == data
+
+
+def test_custom_redaction():
+    r = Redactor([r"[\w.]+@[\w.]+"], ["customer_name"])
+    assert r.data({"CustomerName": "Ann", "x": "to a@b.co"}) == {
+        "CustomerName": "[REDACTED]",
+        "x": "to [REDACTED]",
+    }
+
+
+# -- query ----------------------------------------------------------------------------------
+def test_paths_and_filters():
+    r = {"a": '{"b": [{"c": "FAIL"}]}', "x.y": 1, "n": 5}
+    assert dig(r, "a.b.0.c") == "FAIL" and dig(r, "x.y") == 1 and dig(r, "a.q") is MISSING
+    assert matcher({"a.b.0.c": "FAIL", "n": {"gte": 5, "lt": 6}})(r)
+    assert not matcher({"zz": {"exists": True}})(r)
+    assert not matcher({"a": {"gt": 5}})(r)  # mismatched types do not crash
+    with pytest.raises(DebugError):
+        matcher({"n": {"regex": "."}})
+
+
+def test_paging_returns_every_row_once():
+    rows, seen, offset = [f"{i} " + "x" * 900 for i in range(40)], [], 0
+    while offset is not None:
+        body, offset = pack(rows[offset:], offset, len(rows))
+        assert len(body) <= 8000
+        seen += body.split("\n")
+    assert seen == rows
+
+
+# -- compare --------------------------------------------------------------------------------
+def test_compare(make):
+    store = make().store
+    a = store.add_snapshot(
+        [{"type": "A", "k": 1, "v": 1}, {"type": "B"}], kind="observed", source="s", type_field="type"
+    )
+    b = store.add_snapshot(
+        [{"type": "A", "k": 1, "v": None}, {"type": "C"}], kind="observed", source="s", type_field="type"
+    )
+    text = "\n".join(compare(a, b, "", set()))
+    assert "B: 1 -> 0" in text and "differs at record 1: B vs C" in text
+    assert "  v: 1 -> null" in compare(a, b, "k", set())
+    assert "1 matched records are identical" in compare(a, b, "k", {"v"})
+
+
+def test_compare_empty_list_that_gains_items():
+    assert diff({"r": []}, {"r": ["x"]}, set()) == ["  r: [] -> (has items)", "  r.0: (absent) -> x"]
+
+
+# -- case -----------------------------------------------------------------------------------
+def test_quotes_must_be_real(make):
+    ctx = make()
+    snap = ctx.store.add_snapshot([{"r": '{"status":"FAILED"}'}], kind="observed", source="s")
+    case = {"snapshots": []}
+    assert case_mod.cite(ctx, case, f"{snap['id']}:0", '"status":"FAILED"')["kind"] == "observed"
+    assert case["snapshots"] == [snap["id"]]
+    for ref, quote in (
+        (f"{snap['id']}:0", "SUCCESS"),
+        (f"{snap['id']}:9", "FAILED"),
+        (f"{snap['id']}:0", "F"),
+    ):
+        with pytest.raises(DebugError):
+            case_mod.cite(ctx, case, ref, quote)
+
+
+def test_confirmation_rules():
+    ev = {"stance": "for", "kind": "simulated"}
+    h = {"evidence": [ev], "checks": [{"outcome": "survived"}]}
+    assert "observed" in case_mod.confirm_problems(h)[0]
+    h["evidence"] = [ev | {"kind": "observed"}]
+    assert case_mod.confirm_problems(h) == []
+    assert case_mod.confirm_problems(h | {"checks": []})
+    assert case_mod.confirm_problems(h | {"checks": [{"outcome": "survived"}, {"outcome": "disproved"}]})
+    h["evidence"].append(ev | {"stance": "against"})
+    assert case_mod.confirm_problems(h) and not case_mod.confirm_problems(h | {"note": "why"})

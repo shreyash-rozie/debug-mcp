@@ -1,0 +1,18 @@
+# A minimal, self-contained example: an online shop.
+project = "shop-example"
+components = ["compare", "probe", "case"]
+
+[sources.order]
+description = "Events for one order"
+command = ["python3", "fetch_order.py", "{order_id}"]
+timeout_s = 10
+type_field = "type"
+time_field = "at"
+
+[sources.order.params]
+order_id = { pattern = "[A-Z0-9-]+", description = "try A-1 (works), A-2 (wrong total) or NONE" }
+
+[runners.shop]
+python = "../../.venv/bin/python"
+import_paths = ["."]
+timeout_s = 10

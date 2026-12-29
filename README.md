@@ -1,0 +1,202 @@
+# debug-mcp
+
+A debugging MCP server for Claude that works with any project. Your own script logs in and fetches the data. The server saves the result locally, and Claude looks up only the parts it needs. Claude can also test a theory by running your real code on dummy data, and can only confirm a root cause with evidence the server has checked.
+
+```
+Claude -> debug-mcp -> your script (holds the login) -> your API / logs / DB
+              +-> masked local snapshot -> small slices back to Claude
+              +-> probe: your real code + dummy data, no network, no credentials
+```
+
+## Set up a project with Claude
+
+You need `git`, [`uv`](https://docs.astral.sh/uv/) and Claude Code, plus access to this private repo. Probes need macOS; everything else also works on Linux.
+
+1. Open **your project** in Claude Code (not this repo).
+2. Paste the prompt below. Fill in the first two lines if you can; Claude asks about anything missing.
+3. Add your login where Claude tells you to. Do not paste credentials into the chat.
+4. Start a new Claude Code session, then try: *"Use the debug tools to investigate <order, call or request ID>. The problem is ..."*
+
+### Setup prompt
+
+````text
+Set up the debug-mcp debugging server for this project.
+
+What I usually debug, and the ID I start from: <for example: failed orders, by order ID>
+Where that data lives, or an existing script that fetches it: <for example: GET /orders/{id}/events on our QA API>
+
+If either line above is not filled in, look through the project for likely answers, then ask me before you continue.
+
+1. GET THE SERVER
+   - If ~/debug-mcp does not exist, run: git clone https://github.com/RozieAI/debug-mcp.git ~/debug-mcp
+     If HTTPS access fails, try git@github.com:RozieAI/debug-mcp.git. If both fail, stop and tell me I need access.
+   - If it exists, check that it is this repo, and do not change local edits in it.
+   - Run: uv sync --project ~/debug-mcp
+   - Read all of ~/debug-mcp/README.md and look at ~/debug-mcp/examples/shop. The README is the source of truth.
+   - Do not modify anything in ~/debug-mcp. Everything you create belongs in this project.
+
+2. SOURCE SCRIPT
+   - Reuse an existing fetch script if there is one. Otherwise write a small one that follows "Script contract".
+   - It must only read data. Never call anything that creates, changes, sends, books, pays or deletes.
+   - The script loads its own login from environment variables, or from a file outside the repo such as
+     ~/.config/<project>/credentials.env. Never ask me to paste a secret into the chat, never print one, never open
+     my credentials file, and never write a secret into the project. Tell me which names to set and where.
+   - A failure must exit non-zero with the reason on stderr. Print [] only when there really are no records.
+
+3. CONFIG
+   - Create debug-mcp.toml in the project root, using "Config reference". No secrets in it.
+   - Give every parameter a strict pattern or enum. Set type_field and time_field if the records have them.
+   - If this project has Python code, add the probe component and a runner that uses the project's own virtualenv.
+     If it does not, or this is not macOS, leave the probe component out.
+   - For each runner, search the code for functions that take real actions (create, book, cancel, update, send, pay,
+     delete, database writes, outgoing requests). Compare them with "Actions never run" and add every one the
+     built-in rules would miss to "blocked". Never run those functions. Do not add anything to "safe" without asking me.
+
+4. REGISTER, from the project root
+   - uv run --project ~/debug-mcp debug-mcp --config "$PWD/debug-mcp.toml" --check
+   - claude mcp add --transport stdio --scope local debug -- uv run --project ~/debug-mcp debug-mcp --config "$PWD/debug-mcp.toml"
+   - If a server named "debug" is already registered, show it to me and ask before replacing it.
+   - claude mcp get debug   (it must say Connected)
+
+5. TELL CLAUDE WHEN TO USE IT
+   - Add the block from "CLAUDE.md block" in the README to this project's CLAUDE.md. Create the file if needed, and
+     keep everything already in it.
+
+6. VERIFY AND REPORT
+   - Run the source script once with an invalid ID or without a login. It must exit non-zero.
+   - If my login is already set up, run it once with a real ID that I give you, and show me only the record count.
+   - Finish with: files created or changed, what I still have to do (login, new session), the action functions you
+     blocked, and anything you could not verify. Do not commit or push anything.
+````
+
+### CLAUDE.md block
+
+The server already sends Claude its own instructions. This block makes Claude reach for it without being asked.
+
+```markdown
+## Debugging
+
+- Use the `debug` MCP server (tools named `debug_*`) to investigate failures with real data. Start with `debug_sources`, then `debug_fetch`.
+- Query for specific records and fields. Do not print whole datasets, and do not run the fetch script directly.
+- Never run code that takes actions (create, update, delete, send, book, pay) while debugging, even with dummy data.
+- Before calling a root cause confirmed, cite evidence from real records and try to disprove it. Say what is untested.
+```
+
+### Joining a project that is already set up
+
+If the project already has a `debug-mcp.toml`, paste this instead:
+
+````text
+This project already has a debug-mcp.toml. Connect me to it without changing any project files.
+Clone https://github.com/RozieAI/debug-mcp.git to ~/debug-mcp if it is not there, run uv sync --project ~/debug-mcp, and
+read its README. Read debug-mcp.toml and the source script, then tell me which login settings I need and where to put
+them; never ask for the values. Check that each runner's virtualenv exists. Then follow step 4 (REGISTER) of the README's
+setup prompt and report anything that did not work.
+````
+
+### Manual setup
+
+```bash
+git clone https://github.com/RozieAI/debug-mcp.git ~/debug-mcp
+uv sync --project ~/debug-mcp
+
+# In your project: write a source script and debug-mcp.toml (see below), then
+uv run --project ~/debug-mcp debug-mcp --config "$PWD/debug-mcp.toml" --check
+claude mcp add --transport stdio --scope local debug -- \
+  uv run --project ~/debug-mcp debug-mcp --config "$PWD/debug-mcp.toml"
+```
+
+To update, run `git -C ~/debug-mcp pull` and start a new session. To remove it from a project, run `claude mcp remove debug -s local` there.
+
+### If something goes wrong
+
+| Problem | What to do |
+|---|---|
+| `claude mcp get debug` does not say Connected | Run the `--check` command. It prints the config error |
+| Tools do not appear in Claude | Start a new session, from the same project folder you registered in |
+| `FETCH FAILED` | Read the reason shown. It comes from your script, usually an expired or missing login |
+| Works in the terminal but not in Claude | Your editor may not pass shell variables on. Load the login from a file instead |
+| `probe refused` | Probes need macOS. Remove `"probe"` from `components` on other systems |
+| Probe says `blocked` | It reached an action or an outgoing call. Test the code around it, or stub it if it only reads |
+| Probe cannot import your code | Check the runner's `python` and `import_paths`, and add dummy values to `env` |
+
+## Script contract
+
+- Print JSON to stdout: a list, an object, or `{"summary": "...", "records": [...]}`.
+- On failure, exit non-zero and explain on stderr. Print `[]` only when there really are no records.
+- **Only read data.** The server cannot check this.
+- Load credentials inside the script, from the environment, a file or a keychain. Never put them in the config.
+
+## Tools
+
+| Component | Tool | Purpose |
+|---|---|---|
+| always on | `debug_sources` | List sources and parameters |
+| always on | `debug_fetch` | Run a script, save a snapshot, return an overview |
+| always on | `debug_query` | Matching records only, with chosen fields |
+| always on | `debug_get` | One record or field, in chunks |
+| `compare` | `debug_compare` | Differences between two snapshots |
+| `probe` | `debug_probe` | Run real code on dummy data, isolated |
+| `case` | `debug_case` | Theories, verified evidence, final report |
+
+Only components listed in `components = [...]` are registered. The rest use no tokens.
+
+## Config reference
+
+```toml
+project = "my-app"
+components = ["compare", "probe", "case"]
+
+[sources.orders]
+description = "Events for one order"
+command = ["python3", "scripts/fetch.py", "{order_id}"]  # no shell; one value per argument
+timeout_s = 60
+type_field = "type"        # optional: used for counts and comparisons
+time_field = "created_at"  # optional: enables since/until
+
+[sources.orders.params]
+order_id = { pattern = "[0-9]+", description = "..." }   # the whole value must match
+env = { enum = ["dev", "qa"], default = "dev" }
+
+[runners.api]              # where probes may run
+python = ".venv/bin/python"
+import_paths = ["."]
+env = { MODE = "local" }   # dummy values only
+timeout_s = 30
+blocked = ["*charge_card*"]                 # extra action functions
+safe = ["app.text.create_summary"]          # exceptions that you have reviewed
+
+[redact]                   # optional additions to the built-in masking
+patterns = ["[\\w.]+@[\\w.]+"]
+keys = ["customer_name"]
+```
+
+## Actions never run
+
+A probe stops before an action function's body starts, even with dummy data. A function is blocked if:
+
+- its name contains a clear action verb (`create`, `cancel`, `send`, ...) or starts with one like `make` or `post`
+- it matches the runner's `blocked` list
+- it is the sending function of a common HTTP, AWS or database library
+
+Claude cannot turn this off. You can allow a project function with `safe`, matched against `module.Class.function`. `safe` cannot open the library calls. If code needs data from a read call, stub that call in the probe and declare it in `stubs`.
+
+Name matching can miss an unusual name, so a second barrier sits behind it: no network, no starting programs, no writes outside a temporary folder. When you add a runner, check its action functions against the rules and add any that are missed to `blocked`.
+
+## What this does not protect against
+
+- Claude's own terminal and file tools can still read files on your machine, including a credentials file. Add a Claude Code deny rule if you want that blocked.
+- Masking covers common secret formats, secret-looking field names and phone numbers. It does not cover names, emails or addresses unless you add them under `[redact]`.
+- Probes run in a sandbox meant to prevent accidents. It is not built to contain deliberately hostile code.
+- The server checks that quotes are real, not that the reasoning is right.
+
+## Storage
+
+Snapshots are kept in `~/.cache/debug-mcp/`, readable only by you. They expire after 24 hours, probes after 7 days; expired files are removed the next time the server starts or fetches. Snapshots cited in a case are kept. Set `DEBUG_MCP_CACHE` to use another folder.
+
+## Development
+
+```bash
+uv run pytest
+uv run ruff check .
+```
