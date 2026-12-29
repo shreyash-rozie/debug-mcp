@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from debug_mcp import sandbox
-from debug_mcp.components.probe import build_inputs, code_state
+from debug_mcp.components.probe import build_inputs, code_state, report, run
 from debug_mcp.errors import DebugError
 from debug_mcp.guard import action_reason
 
@@ -157,6 +157,20 @@ def test_outgoing_library_calls_are_blocked_by_name(probe):
     body = "import urllib.request\ndef probe(d): return urllib.request.urlopen('http://127.0.0.1')"
     result = probe(body, extra='safe = ["*"]')
     assert result["status"] == "blocked" and "OpenerDirector.open" in result["blocked"]["function"]
+
+
+@needs_sandbox
+def test_masking_never_changes_what_the_code_receives(make):
+    ctx = make(extra='[redact]\nkeys = ["name"]')
+    names = ("suspect", "control")
+    inputs = [{"name": n, "data": {"name": "Ann", "phone": "+14165550123"}} for n in names]
+    code = "def probe(d): return [len(d['name']), len(d['phone'])]"
+    probe = {"id": "p0", "runner": "r", "code": code, "inputs": build_inputs(ctx, inputs), "stubs": []}
+    snap = run(ctx, probe | {"expect_if_right": "a", "expect_if_wrong": "b"})
+    assert [r["input_name"] for r in snap["records"]] == list(names)
+    assert snap["records"][0]["result"] == [3, 12]
+    assert snap["records"][0]["input"] == {"name": "[REDACTED]", "phone": "***0123"}
+    assert "were masked" in report(probe | {"expect_if_right": "a", "expect_if_wrong": "b"}, snap)
 
 
 # -- inputs and code state ------------------------------------------------------------------

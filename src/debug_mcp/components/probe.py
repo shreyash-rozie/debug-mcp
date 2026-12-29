@@ -98,9 +98,13 @@ def run(ctx: Context, probe: dict) -> dict:
         results = list(pool.map(lambda i: sandbox.run_probe(spec, root, probe["code"], i["data"]), probe["inputs"]))
     if code_state(root, spec.import_paths) != state:
         raise DebugError("the code changed while the probe was running; run it again")
-    records = [{"input_name": i["name"], "input": i["data"], **r} for i, r in zip(probe["inputs"], results)]
+    # The code receives its input unchanged; only what is saved and shown is masked.
+    raw = [{"input_name": i["name"], "input": i["data"], **r} for i, r in zip(probe["inputs"], results)]
+    mask = ctx.config.redactor.data
+    records = [{k: v if k in ("input_name", "status", "blocked") else mask(v) for k, v in r.items()} for r in raw]
     return ctx.store.add_snapshot(
-        ctx.config.redactor.data(records),
+        records,
+        masked=records != raw,
         kind="simulated",
         source=f"probe:{probe['id']}",
         code_state=state,
@@ -119,6 +123,8 @@ def report(probe: dict, snap: dict) -> str:
     ]
     if not probe["stubs"] and STUBBING.search(probe["code"]):
         lines.append("WARNING: the code appears to replace something, but no stubs were declared")
+    if snap.get("masked"):
+        lines.append("note: some values below were masked after the run; the code itself received the real input")
     each = (MAX_RESPONSE - 2000) // len(snap["records"])
     for i, r in enumerate(snap["records"]):
         head = f"{snap['id']}:{i} [{r['input_name']}] {r['status']}"
@@ -170,14 +176,14 @@ def register(mcp: MCPServer, ctx: Context) -> None:
             if expect_if_right.strip() == expect_if_wrong.strip():
                 raise DebugError("the two expectations are the same, so this probe cannot tell the theories apart")
             redact = ctx.config.redactor
-            if redact.has_secret(code):
-                raise DebugError("the probe code looks like it contains a secret; use a dummy value")
+            if redact.has_secret(code) or redact.has_secret(dumps(inputs or [])):
+                raise DebugError("the probe looks like it contains a secret; use a dummy value")
             probe = {
                 "id": new_id("p"),
                 "created": time.time(),
                 "runner": runner,
                 "code": code,
-                "inputs": build_inputs(ctx, redact.data(inputs or [])),
+                "inputs": build_inputs(ctx, inputs or []),
                 "expect_if_right": redact.text(expect_if_right),
                 "expect_if_wrong": redact.text(expect_if_wrong),
                 "stubs": stubs or [],

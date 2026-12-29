@@ -144,6 +144,14 @@ def _source(name: str, raw: dict) -> Source:
     )
 
 
+def _function_patterns(value: Any, where: str) -> tuple[str, ...]:
+    patterns = _strings(value, where)
+    for p in patterns:
+        if "." not in p and "*" not in p:
+            raise DebugError(f'{where}: "{p}" can never match; patterns match module.Class.function, so use "*.{p}"')
+    return patterns
+
+
 def _runner(name: str, raw: dict, root: Path) -> Runner:
     where = f"runners.{name}"
     _only(raw, {"python", "import_paths", "env", "timeout_s", "blocked", "safe"}, where)
@@ -158,8 +166,8 @@ def _runner(name: str, raw: dict, root: Path) -> Runner:
         tuple((root / p).resolve() for p in _strings(raw.get("import_paths", ["."]), f"{where}.import_paths")),
         env,
         _timeout(raw.get("timeout_s", 30), where),
-        _strings(raw.get("blocked", []), f"{where}.blocked"),
-        _strings(raw.get("safe", []), f"{where}.safe"),
+        _function_patterns(raw.get("blocked", []), f"{where}.blocked"),
+        _function_patterns(raw.get("safe", []), f"{where}.safe"),
     )
 
 

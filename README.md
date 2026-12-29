@@ -45,12 +45,18 @@ If either line above is not filled in, look through the project for likely answe
 
 3. CONFIG
    - Create debug-mcp.toml in the project root, using "Config reference". No secrets in it.
+   - If the source script is Python, use the project's own interpreter in "command", such as ".venv/bin/python".
+     A bare "python3" may be debug-mcp's Python, which does not have this project's packages.
+   - If records contain personal data (names, emails, addresses), tell me which fields and propose [redact] rules.
    - Give every parameter a strict pattern or enum. Set type_field and time_field if the records have them.
    - If this project has Python code, add the probe component and a runner that uses the project's own virtualenv.
      If it does not, or this is not macOS, leave the probe component out.
    - For each runner, search the code for functions that take real actions (create, book, cancel, update, send, pay,
      delete, database writes, outgoing requests). Compare them with "Actions never run" and add every one the
      built-in rules would miss to "blocked". Never run those functions. Do not add anything to "safe" without asking me.
+   - Prove it without calling them:
+     uv run --project ~/debug-mcp debug-mcp --config "$PWD/debug-mcp.toml" --is-blocked <runner> <module.function> ...
+     Every action function must say "blocked".
 
 4. REGISTER, from the project root
    - uv run --project ~/debug-mcp debug-mcp --config "$PWD/debug-mcp.toml" --check
@@ -63,8 +69,10 @@ If either line above is not filled in, look through the project for likely answe
      keep everything already in it.
 
 6. VERIFY AND REPORT
-   - Run the source script once with an invalid ID or without a login. It must exit non-zero.
-   - If my login is already set up, run it once with a real ID that I give you, and show me only the record count.
+   - During setup only, run the source script directly with an invalid ID. It must exit non-zero.
+   - If no login is needed or mine is already set up, ask me for a real ID and fetch it through the server:
+     uv run --project ~/debug-mcp debug-mcp --config "$PWD/debug-mcp.toml" --fetch <source> <name>=<value> ...
+     It prints an overview, not the records. Check that nothing personal or secret shows unmasked.
    - Finish with: files created or changed, what I still have to do (login, new session), the action functions you
      blocked, and anything you could not verify. Do not commit or push anything.
 ````
@@ -112,9 +120,10 @@ To update, run `git -C ~/debug-mcp pull` and start a new session. To remove it f
 
 | Problem | What to do |
 |---|---|
-| `claude mcp get debug` does not say Connected | Run the `--check` command. It prints the config error |
+| `claude mcp get debug` does not say Connected | Run the `--check` command. It tests the config, paths and runners and prints what is wrong |
 | Tools do not appear in Claude | Start a new session, from the same project folder you registered in |
 | `FETCH FAILED` | Read the reason shown. It comes from your script, usually an expired or missing login |
+| The script cannot import its packages | Start `command` with your project's own Python, such as `.venv/bin/python` |
 | Works in the terminal but not in Claude | Your editor may not pass shell variables on. Load the login from a file instead |
 | `probe refused` | Probes need macOS. Remove `"probe"` from `components` on other systems |
 | Probe says `blocked` | It reached an action or an outgoing call. Test the code around it, or stub it if it only reads |
@@ -149,7 +158,7 @@ components = ["compare", "probe", "case"]
 
 [sources.orders]
 description = "Events for one order"
-command = ["python3", "scripts/fetch.py", "{order_id}"]  # no shell; one value per argument
+command = [".venv/bin/python", "scripts/fetch.py", "{order_id}"]  # your project's Python; no shell
 timeout_s = 60
 type_field = "type"        # optional: used for counts and comparisons
 time_field = "created_at"  # optional: enables since/until
@@ -163,8 +172,8 @@ python = ".venv/bin/python"
 import_paths = ["."]
 env = { MODE = "local" }   # dummy values only
 timeout_s = 30
-blocked = ["*charge_card*"]                 # extra action functions
-safe = ["app.text.create_summary"]          # exceptions that you have reviewed
+blocked = ["*.fire_reminder", "app.db.wipe_*"]  # extra action functions
+safe = ["app.text.create_summary"]              # exceptions that you have reviewed
 
 [redact]                   # optional additions to the built-in masking
 patterns = ["[\\w.]+@[\\w.]+"]
@@ -175,11 +184,18 @@ keys = ["customer_name"]
 
 A probe stops before an action function's body starts, even with dummy data. A function is blocked if:
 
-- its name contains a clear action verb (`create`, `cancel`, `send`, ...) or starts with one like `make` or `post`
+- its name contains one of these words anywhere: `book`, `cancel`, `charge`, `confirm`, `create`, `delete`, `dispatch`, `enqueue`, `enroll`, `insert`, `offboard`, `onboard`, `pay`, `persist`, `publish`, `purchase`, `rebook`, `refund`, `remove`, `reschedule`, `resend`, `revoke`, `save`, `send`, `submit`, `transfer`, `unsubscribe`, `update`, `upsert`
+- its name starts with one of these words: `add`, `archive`, `assign`, `call`, `checkin`, `checkout`, `commit`, `dial`, `drop`, `edit`, `email`, `end`, `hangup`, `invite`, `make`, `mark`, `modify`, `notify`, `patch`, `post`, `push`, `put`, `register`, `request`, `reserve`, `reset`, `schedule`, `set`, `sms`, `store`, `subscribe`, `sync`, `trigger`, `truncate`, `unregister`, `upload`, `waitlist`, `write`
 - it matches the runner's `blocked` list
 - it is the sending function of a common HTTP, AWS or database library
 
-Claude cannot turn this off. You can allow a project function with `safe`, matched against `module.Class.function`. `safe` cannot open the library calls. If code needs data from a read call, stub that call in the probe and declare it in `stubs`.
+`blocked` and `safe` match the full name, `module.Class.function`, and `*` matches anything. So write `*.fire_reminder`, not `fire_reminder`. To see what the rules say about a function without importing or calling it:
+
+```bash
+uv run --project ~/debug-mcp debug-mcp --config "$PWD/debug-mcp.toml" --is-blocked api app.sms.fire_reminder
+```
+
+Claude cannot turn the block off. You can allow a project function with `safe`. `safe` cannot open the library calls. If code needs data from a read call, stub that call in the probe and declare it in `stubs`.
 
 Name matching can miss an unusual name, so a second barrier sits behind it: no network, no starting programs, no writes outside a temporary folder. When you add a runner, check its action functions against the rules and add any that are missed to `blocked`.
 
@@ -187,6 +203,7 @@ Name matching can miss an unusual name, so a second barrier sits behind it: no n
 
 - Claude's own terminal and file tools can still read files on your machine, including a credentials file. Add a Claude Code deny rule if you want that blocked.
 - Masking covers common secret formats, secret-looking field names and phone numbers. It does not cover names, emails or addresses unless you add them under `[redact]`.
+- Probe inputs reach your code unmasked, so use made-up values. What is shown and saved in snapshots is masked; the input itself is kept in the private probe file so it can be rerun.
 - Probes run in a sandbox meant to prevent accidents. It is not built to contain deliberately hostile code.
 - The server checks that quotes are real, not that the reasoning is right.
 

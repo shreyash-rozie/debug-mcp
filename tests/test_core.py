@@ -1,6 +1,7 @@
 import json
 import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -9,8 +10,10 @@ from debug_mcp.components.compare import compare, diff
 from debug_mcp.components.core import fetch, overview, parse_output
 from debug_mcp.config import load
 from debug_mcp.errors import DebugError
+from debug_mcp.guard import ACTION_VERBS, LEADING_VERBS
 from debug_mcp.query import MISSING, dig, matcher, pack
 from debug_mcp.redact import Redactor
+from debug_mcp.server import blocked_report, problems
 
 
 def get(ctx, refresh=False, **params):
@@ -30,6 +33,7 @@ def get(ctx, refresh=False, **params):
         ('project="t"\n[sources.a]\ncommand=["x"]\ntimeout_s=0', "timeout_s"),
         ('project="t"\n[sources.a]\ncommand=["x","--password=hunter2hunter2"]', "secret"),
         ('project="t"\ncomponents=["probe"]', "at least one"),
+        ('project="t"\n[runners.r]\npython="p"\nblocked=["fire_it"]', "can never match"),
     ],
 )
 def test_bad_config(tmp_path, text, message):
@@ -88,6 +92,34 @@ def test_snapshot_reuse_and_refresh(make):
     fresh, _ = get(ctx, refresh=True)
     assert cached and again["id"] == first["id"] != fresh["id"]
     assert ctx.store.snapshot(first["id"])["records"] == first["records"]
+
+
+def test_changed_masking_is_not_served_from_cache(make):
+    script = "import json; print(json.dumps([{'name': 'Ann'}]))"
+    assert get(make(script))[0]["records"] == [{"name": "Ann"}]
+    snap, cached = get(make(script, extra='[redact]\nkeys = ["name"]'))
+    assert not cached and snap["records"] == [{"name": "[REDACTED]"}]
+
+
+def test_check_finds_missing_paths(make):
+    ctx = make()
+    assert not [p for p in problems(ctx.config) if "not found" in p]
+    (ctx.config.root / "src.py").unlink()
+    broken = make(extra='[runners.gone]\npython = "nope/python"')
+    (broken.config.root / "src.py").unlink()
+    text = "\n".join(problems(broken.config))
+    assert "script not found: src.py" in text and "runners.gone: not found" in text
+
+
+def test_is_blocked_report(make):
+    ctx = make(extra='blocked = ["*.fire_reminder"]')
+    names = ["a.b.fire_reminder", "a.b.create_x", "a.CreateUser.run", "a.b.format_x"]
+    assert ["NOT BLOCKED" in r for r in blocked_report(ctx.config, "r", names)] == [False, False, False, True]
+
+
+def test_readme_lists_every_action_word():
+    readme = (Path(__file__).parents[1] / "README.md").read_text()
+    assert [w for w in ACTION_VERBS | LEADING_VERBS if f"`{w}`" not in readme] == []
 
 
 def test_files_are_private(make, cache):

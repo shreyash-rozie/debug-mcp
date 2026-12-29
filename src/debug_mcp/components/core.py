@@ -55,7 +55,7 @@ def overview(snap: dict) -> str:
 def fetch(ctx: Context, source: Source, given: dict[str, Any], refresh: bool) -> tuple[dict, bool]:
     values = source.resolve(given)
     argv = source.argv(values)
-    key = hashlib.sha256(json.dumps([source.name, argv]).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([source.name, argv, ctx.config.redactor.rules]).encode()).hexdigest()
     if not refresh and (cached := ctx.store.find_cached(key)):
         return cached, True
     done = runner.run(argv, ctx.config.root, source.timeout_s)

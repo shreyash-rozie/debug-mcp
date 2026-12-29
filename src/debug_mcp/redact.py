@@ -51,8 +51,11 @@ def _mask_phone(text: str) -> str:
 
 class Redactor:
     def __init__(self, patterns: Iterable[str] = (), keys: Iterable[str] = ()):
+        patterns = list(patterns)
         self._extra = [re.compile(p) for p in patterns]
         self._keys = {_snake(k) for k in keys}
+        # Part of the snapshot cache key, so changing the masking never returns data saved under old rules.
+        self.rules = [patterns, sorted(self._keys)]
         # Exact values of this process's own secret-looking variables, in case a script echoes one.
         values = {v for k, v in os.environ.items() if len(v) >= 8 and _SECRET_KEY.search(_snake(k))}
         self._env_values = sorted(values, key=len, reverse=True)
