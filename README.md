@@ -10,7 +10,7 @@ Claude -> debug-mcp -> your script (holds the login) -> your API / logs / DB
 
 ## Set up a project with Claude
 
-You need `git`, [`uv`](https://docs.astral.sh/uv/) and Claude Code, plus access to this private repo. Probes need macOS; everything else also works on Linux.
+You need `git`, [`uv`](https://docs.astral.sh/uv/) and Claude Code. Probes need macOS; everything else also works on Linux.
 
 1. Open **your project** in Claude Code (not this repo).
 2. Paste the prompt below. Fill in the first two lines if you can; Claude asks about anything missing.
@@ -28,8 +28,8 @@ Where that data lives, or an existing script that fetches it: <for example: GET 
 If either line above is not filled in, look through the project for likely answers, then ask me before you continue.
 
 1. GET THE SERVER
-   - If ~/debug-mcp does not exist, run: git clone https://github.com/RozieAI/debug-mcp.git ~/debug-mcp
-     If HTTPS access fails, try git@github.com:RozieAI/debug-mcp.git. If both fail, stop and tell me I need access.
+   - If ~/debug-mcp does not exist, run: git clone https://github.com/shreyash-rozie/debug-mcp.git ~/debug-mcp
+     If HTTPS access fails, try git@github.com:shreyash-rozie/debug-mcp.git. If both fail, stop and tell me I need access.
    - If it exists, check that it is this repo, and do not change local edits in it.
    - Run: uv sync --project ~/debug-mcp
    - Read all of ~/debug-mcp/README.md and look at ~/debug-mcp/examples/shop. The README is the source of truth.
@@ -88,7 +88,7 @@ If the project already has a `debug-mcp.toml`, paste this instead:
 
 ````text
 This project already has a debug-mcp.toml. Connect me to it without changing any project files.
-Clone https://github.com/RozieAI/debug-mcp.git to ~/debug-mcp if it is not there, run uv sync --project ~/debug-mcp, and
+Clone https://github.com/shreyash-rozie/debug-mcp.git to ~/debug-mcp if it is not there, run uv sync --project ~/debug-mcp, and
 read its README. Read debug-mcp.toml and the source script, then tell me which login settings I need and where to put
 them; never ask for the values. Check that each runner's virtualenv exists. Then follow step 4 (REGISTER) of the README's
 setup prompt and report anything that did not work.
@@ -97,7 +97,7 @@ setup prompt and report anything that did not work.
 ### Manual setup
 
 ```bash
-git clone https://github.com/RozieAI/debug-mcp.git ~/debug-mcp
+git clone https://github.com/shreyash-rozie/debug-mcp.git ~/debug-mcp
 uv sync --project ~/debug-mcp
 
 # In your project: write a source script and debug-mcp.toml (see below), then
