@@ -46,9 +46,10 @@ STEPS = {
 
 def build(config: Config) -> MCPServer:
     steps = "".join(f"{STEPS[c]}\n" for c in config.components)
+    guide = f"\nThis project (the rules above still apply):\n{config.guide}\n" if config.guide else ""
     mcp = MCPServer(
         f"debug-{config.project}",
-        instructions=INSTRUCTIONS.format(project=config.project, steps=steps),
+        instructions=INSTRUCTIONS.format(project=config.project, steps=steps) + guide,
         log_level="WARNING",
     )
     ctx = Context(config, Store(config.project, config.path))

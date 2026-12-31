@@ -1,5 +1,6 @@
 # A minimal, self-contained example: an online shop.
 project = "shop-example"
+guide = "debug-guide.md"
 components = ["compare", "probe", "case"]
 
 [sources.order]

@@ -11,6 +11,7 @@ from typing import Any
 from .errors import DebugError
 from .redact import Redactor
 
+MAX_GUIDE = 6000
 OPTIONAL_COMPONENTS = ("compare", "probe", "case")
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -78,6 +79,7 @@ class Config:
     sources: dict[str, Source]
     runners: dict[str, Runner]
     redactor: Redactor
+    guide: str = ""
 
     @property
     def root(self) -> Path:
@@ -171,6 +173,19 @@ def _runner(name: str, raw: dict, root: Path) -> Runner:
     )
 
 
+def _guide(name: Any, root: Path, redactor: Redactor) -> str:
+    """The project's own debugging knowledge, sent to Claude with the server's instructions."""
+    file = (root / name).resolve() if isinstance(name, str) else root
+    if not file.is_relative_to(root) or not file.is_file():
+        raise DebugError(f"guide: must be a file inside the project: {name}")
+    text = file.read_text().strip()
+    if len(text) > MAX_GUIDE:
+        raise DebugError(f"guide: {len(text)} characters; keep it under {MAX_GUIDE}, because Claude reads all of it")
+    if redactor.has_secret(text):
+        raise DebugError("guide: looks like it contains a secret")
+    return text
+
+
 def load(path: str | Path) -> Config:
     path = Path(path).expanduser().resolve()
     try:
@@ -179,7 +194,7 @@ def load(path: str | Path) -> Config:
         raise DebugError(f"config not found: {path}") from None
     except tomllib.TOMLDecodeError as e:
         raise DebugError(f"{path.name}: {e}") from None
-    _only(raw, {"project", "components", "sources", "runners", "redact"}, path.name)
+    _only(raw, {"project", "guide", "components", "sources", "runners", "redact"}, path.name)
     if not isinstance(raw.get("project"), str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", raw["project"]):
         raise DebugError("project is required: letters, digits, '.', '_' and '-' only")
 
@@ -204,4 +219,5 @@ def load(path: str | Path) -> Config:
             raise DebugError(f"{where}: looks like it contains a secret. Load it inside your script instead")
     if "probe" in components and not runners:
         raise DebugError("the probe component needs at least one [runners.<name>]")
-    return Config(path, raw["project"], components, sources, runners, redactor)
+    guide = _guide(raw["guide"], path.parent, redactor) if "guide" in raw else ""
+    return Config(path, raw["project"], components, sources, runners, redactor, guide)

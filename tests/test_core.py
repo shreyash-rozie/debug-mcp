@@ -13,7 +13,7 @@ from debug_mcp.errors import DebugError
 from debug_mcp.guard import ACTION_VERBS, LEADING_VERBS
 from debug_mcp.query import MISSING, dig, matcher, pack
 from debug_mcp.redact import Redactor
-from debug_mcp.server import blocked_report, problems
+from debug_mcp.server import blocked_report, build, problems
 
 
 def get(ctx, refresh=False, **params):
@@ -305,3 +305,29 @@ def test_script_allow_values(make):
     assert get(make(script % "['9055550199']"))[0]["records"] == [{"t": "905-555-0199 ***0142"}]
     with pytest.raises(DebugError, match="must be a list"):
         get(make(script % "'x'"), True)
+
+
+def test_guide_reaches_claude(tmp_path):
+    (tmp_path / "g.md").write_text("Wrong total: look at pricing events.")
+    (tmp_path / "c.toml").write_text('project="t"\nguide="g.md"')
+    text = build(load(tmp_path / "c.toml")).instructions
+    assert "Never run code that takes actions" in text and text.rstrip().endswith("look at pricing events.")
+
+
+@pytest.mark.parametrize(
+    "name, text, message",
+    [
+        ("../g.md", "x", "inside the project"),
+        ("none.md", "x", "inside the project"),
+        ("g.md", "x" * 6001, "keep it under"),
+        ("g.md", "password: hunter2hunter2", "secret"),
+    ],
+)
+def test_bad_guide(tmp_path, name, text, message):
+    root = tmp_path / "project"
+    root.mkdir()
+    (tmp_path / "g.md").write_text("x")
+    (root / "g.md").write_text(text)
+    (root / "c.toml").write_text(f'project="t"\nguide="{name}"')
+    with pytest.raises(DebugError, match=message):
+        load(root / "c.toml")

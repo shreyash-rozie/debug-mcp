@@ -8,6 +8,12 @@ Claude -> debug-mcp -> your script (holds the login) -> your API / logs / DB
               +-> probe: your real code + dummy data, no network, no credentials
 ```
 
+| Part | Job | Has a login? |
+|---|---|---|
+| debug-mcp (this repo, shared) | Tells Claude what can be fetched and the rules for debugging. Runs your script, masks and stores the result | No |
+| Your debug script (one per project) | One function per API or data source. Prints JSON | Yes, from the project's own env file |
+| Your guide (one per project) | What to fetch for which kind of problem | No |
+
 ## Set up a project with Claude
 
 You need `git`, [`uv`](https://docs.astral.sh/uv/) and Claude Code. Probes need macOS; everything else also works on Linux.
@@ -37,10 +43,12 @@ If either line above is not filled in, look through the project for likely answe
 
 2. SOURCE SCRIPT
    - Reuse an existing fetch script if there is one. Otherwise write a small one that follows "Script contract".
+   - Write one function per API or data source, listed in one table, so adding an API means adding one function.
    - It must only read data. Never call anything that creates, changes, sends, books, pays or deletes.
-   - The script loads its own login from environment variables, or from a file outside the repo such as
-     ~/.config/<project>/credentials.env. Never ask me to paste a secret into the chat, never print one, never open
-     my credentials file, and never write a secret into the project. Tell me which names to set and where.
+   - The script loads its own login from environment variables, then from a .env file next to the script. Check that git
+     ignores that file, commit only a .env.example with empty values, and refuse to run if other users can read it.
+     Never ask me to paste a secret into the chat, never print one, and never open my .env file. Tell me which names to
+     set and where, and give me Claude Code deny rules for the file to add to .claude/settings.json myself.
    - A failure must exit non-zero with the reason on stderr. Print [] only when there really are no records.
 
 3. CONFIG
@@ -57,6 +65,9 @@ If either line above is not filled in, look through the project for likely answe
    - Prove it without calling them:
      uv run --project ~/debug-mcp debug-mcp --config "$PWD/debug-mcp.toml" --is-blocked <runner> <module.function> ...
      Every action function must say "blocked".
+
+   - Write a short guide file and set "guide" to it: for each common kind of problem, which source and records to look at
+     first, what the fields mean, and what must never be run. Base it on this project's code, not on guesses.
 
 4. REGISTER, from the project root
    - uv run --project ~/debug-mcp debug-mcp --config "$PWD/debug-mcp.toml" --check
@@ -151,12 +162,15 @@ To update, run `git -C ~/debug-mcp pull` and start a new session. To remove it f
 | `probe` | `debug_probe` | Run real code on dummy data, isolated |
 | `case` | `debug_case` | Theories, verified evidence, final report |
 
+The guide is limited to 6,000 characters because Claude reads all of it in every session. It cannot contain secrets.
+
 Only components listed in `components = [...]` are registered. The rest use no tokens.
 
 ## Config reference
 
 ```toml
 project = "my-app"
+guide = "scripts/debug-guide.md"  # optional: your project's debugging knowledge, sent to Claude every session
 components = ["compare", "probe", "case"]
 
 [sources.orders]
@@ -204,7 +218,7 @@ Name matching can miss an unusual name, so a second barrier sits behind it: no n
 
 ## What this does not protect against
 
-- Claude's own terminal and file tools can still read files on your machine, including a credentials file. Add a Claude Code deny rule if you want that blocked.
+- Claude's own terminal and file tools can still read files on your machine, including your `.env` file. Add Claude Code deny rules for it, and give the script a login that can only read.
 - Masking covers common secret formats, secret-looking field names, phone numbers and emails. It does not cover names or addresses unless you add them under `[redact]`.
 - Probe inputs reach your code unmasked, so use made-up values. What is shown and saved in snapshots is masked; the input itself is kept in the private probe file so it can be rerun.
 - Probes run in a sandbox meant to prevent accidents. It is not built to contain deliberately hostile code.
