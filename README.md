@@ -132,6 +132,9 @@ To update, run `git -C ~/debug-mcp pull` and start a new session. To remove it f
 ## Script contract
 
 - Print JSON to stdout: a list, an object, or `{"summary": "...", "records": [...]}`.
+- Add `"allow_values": ["9055550199"]` next to `records` to show phone numbers that are not private, such as the business's own. Other phone numbers stay masked, and it never reveals a secret.
+- To mask values yourself but keep them comparable, use labels such as `[phone:7f3a +1]`, `[email:91bc]`, `[SET]`, `[EMPTY]` or `[hidden]`. They pass through unchanged.
+- Exit with code 10 and a question on stderr when only the user can supply something. Claude is then told to ask.
 - On failure, exit non-zero and explain on stderr. Print `[]` only when there really are no records.
 - **Only read data.** The server cannot check this.
 - Load credentials inside the script, from the environment, a file or a keychain. Never put them in the config.
@@ -176,7 +179,7 @@ blocked = ["*.fire_reminder", "app.db.wipe_*"]  # extra action functions
 safe = ["app.text.create_summary"]              # exceptions that you have reviewed
 
 [redact]                   # optional additions to the built-in masking
-patterns = ["[\\w.]+@[\\w.]+"]
+patterns = ["CUST-[0-9]+"]
 keys = ["customer_name"]
 ```
 
@@ -202,7 +205,7 @@ Name matching can miss an unusual name, so a second barrier sits behind it: no n
 ## What this does not protect against
 
 - Claude's own terminal and file tools can still read files on your machine, including a credentials file. Add a Claude Code deny rule if you want that blocked.
-- Masking covers common secret formats, secret-looking field names and phone numbers. It does not cover names, emails or addresses unless you add them under `[redact]`.
+- Masking covers common secret formats, secret-looking field names, phone numbers and emails. It does not cover names or addresses unless you add them under `[redact]`.
 - Probe inputs reach your code unmasked, so use made-up values. What is shown and saved in snapshots is masked; the input itself is kept in the private probe file so it can be rerun.
 - Probes run in a sandbox meant to prevent accidents. It is not built to contain deliberately hostile code.
 - The server checks that quotes are real, not that the reasoning is right.

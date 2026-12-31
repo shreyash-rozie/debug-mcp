@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 from collections.abc import Iterable
 from typing import Any
 
 MASK = "[REDACTED]"
+RULES_VERSION = 2  # raise when the built-in masking changes, so old snapshots are not reused
+# Labels a script's own masking may use. They hold no data, so they pass through.
+_LABEL = re.compile(r"\[(?:SET|EMPTY|hidden(?:: [a-z ]{1,40})?|(?:phone|email):[0-9a-f]{4,16}(?: \+?[a-z0-9]{1,5})?)\]")
 _SECRET_WORDS = (
     r"password|passwd|passphrase|secret|secrets|token|api_?key|access_?key|private_?key|auth_?key"
     r"|authorization|cookie|credential|credentials"
@@ -27,7 +31,7 @@ _SECRET_PATTERNS = [
     (
         re.compile(
             r"""(?i)((?<![a-z])(?:[a-z0-9]+[_-])*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key"""
-            r"""|private[_-]?key|authorization)\\*["']?\s*[:=]\s*\\*["']?)(?!\[REDACTED\]|null\b|bearer\b|basic\b)"""
+            r"""|private[_-]?key|authorization)\\*["']?\s*[:=]\s*\\*["']?)(?!\[REDACTED\]|\[SET\]|\[EMPTY\]|\[hidden|null\b|bearer\b|basic\b)"""
             r"""[^\s"'\\,;&}\]]{4,}"""
         ),
         rf"\1{MASK}",
@@ -37,6 +41,14 @@ _PHONES = re.compile(
     r"(?<![\w.+-])(?:\+\d[\d ().-]{8,17}\d"  # international
     r"|(?:1[-. ]?)?\(?[2-9]\d{2}\)?[-. ]?[2-9]\d{2}[-. ]?\d{4})(?![\w-]|\.\d)"  # North American
 )
+
+
+_EMAIL = re.compile(r"[A-Za-z0-9._%+'-]{1,64}(?:@|%40)[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,5}\.[A-Za-z]{2,24}")
+
+
+def _number(text: str) -> str:
+    digits = re.sub(r"\D", "", text)
+    return digits[1:] if len(digits) == 11 and digits[0] == "1" else digits
 
 
 def _snake(key: str) -> str:
@@ -50,15 +62,26 @@ def _mask_phone(text: str) -> str:
 
 
 class Redactor:
+    allowed: frozenset[str] = frozenset()
+
     def __init__(self, patterns: Iterable[str] = (), keys: Iterable[str] = ()):
         patterns = list(patterns)
         self._extra = [re.compile(p) for p in patterns]
         self._keys = {_snake(k) for k in keys}
         # Part of the snapshot cache key, so changing the masking never returns data saved under old rules.
-        self.rules = [patterns, sorted(self._keys)]
+        self.rules = [RULES_VERSION, patterns, sorted(self._keys)]
         # Exact values of this process's own secret-looking variables, in case a script echoes one.
         values = {v for k, v in os.environ.items() if len(v) >= 8 and _SECRET_KEY.search(_snake(k))}
         self._env_values = sorted(values, key=len, reverse=True)
+
+    def allowing(self, numbers: Iterable[Any]) -> Redactor:
+        """A copy that shows these phone numbers, such as a business's own. Everything else stays masked."""
+        other = copy.copy(self)
+        other.allowed = frozenset(n for v in numbers if 7 <= len(n := _number(str(v))) <= 15)
+        return other
+
+    def _phone(self, text: str) -> str:
+        return text if _number(text) in self.allowed else _mask_phone(text)
 
     def has_secret(self, text: str) -> bool:
         return self._secrets(text) != text
@@ -74,7 +97,8 @@ class Redactor:
         text = self._secrets(text)
         for pattern in self._extra:
             text = pattern.sub(MASK, text)
-        return _PHONES.sub(lambda m: _mask_phone(m[0]), text)
+        text = _EMAIL.sub("[EMAIL]", text)
+        return _PHONES.sub(lambda m: self._phone(m[0]), text)
 
     def data(self, value: Any, key: str = "") -> Any:
         name = _snake(key) if key else ""
@@ -85,7 +109,13 @@ class Redactor:
         if isinstance(value, list):
             return [self.data(v, key) for v in value]
         if name and _PHONE_KEY.search(name) and isinstance(value, (str, int)) and not isinstance(value, bool):
-            return _mask_phone(str(value)) if re.search(r"\d{4}", str(value)) else value
+            if (
+                _LABEL.fullmatch(str(value))
+                or not re.search(r"\d{4}", str(value))
+                or self._phone(str(value)) == str(value)
+            ):
+                return value
+            return _mask_phone(str(value))
         return self.text(value) if isinstance(value, str) else value
 
     def _mask_all(self, value: Any) -> Any:
@@ -93,4 +123,6 @@ class Redactor:
             return {k: self._mask_all(v) for k, v in value.items()}
         if isinstance(value, list):
             return [self._mask_all(v) for v in value]
-        return value if value is None or value == "" or isinstance(value, bool) else MASK
+        return (
+            value if value is None or value == "" or isinstance(value, bool) or _LABEL.fullmatch(str(value)) else MASK
+        )

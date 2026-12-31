@@ -16,20 +16,30 @@ from ..context import Context, add_tool
 from ..errors import DebugError
 from ..query import MAX_RESPONSE, MISSING, clip, describe, dig, dumps, matcher, pack, to_time
 
+NEEDS_INPUT = 10  # exit code of a script that needs something only a person knows
 
-def parse_output(raw: bytes) -> tuple[str, list[dict]]:
-    """Apply the script contract: a list, an object, or {"summary", "records"}."""
+
+def parse_output(raw: bytes) -> tuple[str, list[dict], list]:
+    """Apply the script contract: a list, an object, or {"records", "summary"?, "allow_values"?}."""
     if not raw.strip():
         raise DebugError("the script printed nothing; it must print JSON (use [] for no records)")
     try:
         data = json.loads(raw)
     except ValueError as e:
         raise DebugError(f"the script's output is not valid JSON: {e}") from None
-    summary = ""
-    if isinstance(data, dict) and isinstance(data.get("records"), list) and set(data) <= {"summary", "records"}:
-        summary, data = dumps(data.get("summary") or ""), data["records"]
+    summary, allow = "", []
+    if (
+        isinstance(data, dict)
+        and isinstance(data.get("records"), list)
+        and set(data) <= {"summary", "records", "allow_values"}
+    ):
+        allow = data.get("allow_values") or []
+        if not isinstance(allow, list):
+            raise DebugError("allow_values must be a list of phone numbers")
+        summary = data.get("summary") or ""
+        summary, data = summary if isinstance(summary, str) else dumps(summary), data["records"]
     records = data if isinstance(data, list) else [data]
-    return summary, [r if isinstance(r, dict) else {"value": r} for r in records]
+    return summary, [r if isinstance(r, dict) else {"value": r} for r in records], allow
 
 
 def overview(snap: dict) -> str:
@@ -66,8 +76,11 @@ def fetch(ctx: Context, source: Source, given: dict[str, Any], refresh: bool) ->
         raise DebugError("FETCH FAILED: the script printed more than 50 MB; narrow its parameters")
     if done.code != 0:
         reason = redact.text(done.stderr.decode(errors="replace")).strip()[-1500:]
+        if done.code == NEEDS_INPUT:
+            raise DebugError(f"NEEDS INPUT: ask the user, do not guess. Nothing was fetched.\n{reason}")
         raise DebugError(f"FETCH FAILED (exit {done.code}), this does not mean 'no records'.\n{reason}")
-    summary, records = parse_output(done.stdout)
+    summary, records, allow = parse_output(done.stdout)
+    redact = redact.allowing(allow)
     ctx.store.expire()
     snap = ctx.store.add_snapshot(
         redact.data(records),

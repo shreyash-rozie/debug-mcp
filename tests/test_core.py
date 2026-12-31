@@ -146,8 +146,8 @@ def test_ids_cannot_escape(make):
 
 
 def test_script_contract():
-    assert parse_output(b'{"summary":"s","records":[1]}') == ("s", [{"value": 1}])
-    assert parse_output(b'{"a":1}') == ("", [{"a": 1}])
+    assert parse_output(b'{"summary":"s","records":[1]}') == ("s", [{"value": 1}], [])
+    assert parse_output(b'{"a":1}') == ("", [{"a": 1}], [])
     assert parse_output(b'{"records":[1],"total":9}')[1] == [{"records": [1], "total": 9}]
 
 
@@ -267,3 +267,41 @@ def test_confirmation_rules():
     assert case_mod.confirm_problems(h | {"checks": [{"outcome": "survived"}, {"outcome": "disproved"}]})
     h["evidence"].append(ev | {"stance": "against"})
     assert case_mod.confirm_problems(h) and not case_mod.confirm_problems(h | {"note": "why"})
+
+
+def test_allowed_numbers_show_but_secrets_do_not():
+    r = Redactor().allowing(["9055550199", "sk-abcdefghijklmnop1234", "x"])
+    data = {"phone": "+19055550199", "t": "shop (905) 555-0199, caller 416-555-0142", "password": "9055550199"}
+    out = r.data(data)
+    assert out["phone"] == "+19055550199" and "555-0199" in out["t"] and "555-0142" not in out["t"]
+    assert out["password"] == "[REDACTED]" and "abcdef" not in r.text("sk-abcdefghijklmnop1234")
+    assert "9055550199" not in Redactor().text("call 9055550199")
+
+
+def test_labels_from_the_script_pass_through():
+    data = {
+        "phone": "[phone:123456 +1]",
+        "password": "[SET]",
+        "api_key": "[EMPTY]",
+        "note": "password: [SET] a [email:91bc22]",
+        "nested": {"token": {"a": "[SET]"}},
+    }
+    assert Redactor().data(data) == data
+    assert Redactor().data({"password": "[SET] hunter2"})["password"] == "[REDACTED]"
+
+
+def test_emails_are_masked():
+    assert Redactor().text("mail jo.doe+x@mail.example.com now") == "mail [EMAIL] now"
+    Redactor().text("a" * 200_000 + "@")
+
+
+def test_script_can_ask_for_input(make):
+    with pytest.raises(DebugError, match="(?s)NEEDS INPUT.*which shop"):
+        get(make("import sys; print('which shop?', file=sys.stderr); sys.exit(10)"))
+
+
+def test_script_allow_values(make):
+    script = "import json; print(json.dumps({'records': [{'t': '905-555-0199 416-555-0142'}], 'allow_values': %s}))"
+    assert get(make(script % "['9055550199']"))[0]["records"] == [{"t": "905-555-0199 ***0142"}]
+    with pytest.raises(DebugError, match="must be a list"):
+        get(make(script % "'x'"), True)
