@@ -98,6 +98,7 @@ def register(mcp: MCPServer, ctx: Context) -> None:
         untested: text=what is not verified. report: the whole case. list: all cases.
         """
         text = redact.text(text).strip()
+        hypothesis = hypothesis.strip().upper()
         if action == "list":
             return "\n".join(f"{c['id']}: {c['title']}" for c in store.all("cases")) or "no cases"
         with store.lock:

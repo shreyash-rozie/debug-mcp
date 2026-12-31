@@ -1,5 +1,8 @@
+import asyncio
+import importlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -18,6 +21,19 @@ from debug_mcp.server import blocked_report, build, problems
 
 def get(ctx, refresh=False, **params):
     return fetch(ctx, ctx.config.sources["s"], params, refresh)
+
+
+def registered(ctx):
+    """Call the tools the way the server does, without starting it."""
+    tools = {}
+
+    class Mcp:
+        def tool(self, **_):
+            return lambda fn: tools.setdefault(fn.__name__, fn)
+
+    for name in ("core", "case"):
+        importlib.import_module(f"debug_mcp.components.{name}").register(Mcp(), ctx)
+    return lambda name, **args: asyncio.run(tools[name](**args))
 
 
 # -- config ---------------------------------------------------------------------------------
@@ -331,3 +347,27 @@ def test_bad_guide(tmp_path, name, text, message):
     (root / "c.toml").write_text(f'project="t"\nguide="{name}"')
     with pytest.raises(DebugError, match=message):
         load(root / "c.toml")
+
+
+def test_find_reads_only_the_part_around_the_text(make):
+    prompt = "a" * 30_000 + " Pass the NAME exactly " + "b" * 30_000
+    call = registered(make(f"import json; print(json.dumps([{{'p': {{'v': {prompt!r}}}, 'n': 5}}]))"))
+    ref = re.search(r"snapshot (\w+)", call("debug_fetch", source="s", params={}))[1]
+    found = call("debug_get", ref=f"{ref}:0", find="the name exactly")
+    assert found.startswith("1 matches") and "Pass the NAME exactly" in found and len(found) < 800
+    path, offset = re.search(r"^(\S+)@(\d+):", found, re.M).groups()
+    assert path == "p.v" and "NAME" in call("debug_get", ref=f"{ref}:0", path=path, offset=int(offset))[:400]
+    assert call("debug_get", ref=f"{ref}:0", path="p", find="NAME exactly").count("p.v@") == 1
+    assert call("debug_get", ref=f"{ref}:0", find="absent").startswith("0 matches")
+    many = call("debug_get", ref=f"{ref}:0", find="a")
+    assert "longer text" in many and len(many) < 8200
+    row = call("debug_query", snapshot=ref, text="name EXACTLY")
+    assert "match p.v@" in row and "NAME exactly" in row and len(row) < 800
+    assert "match" not in call("debug_query", snapshot=ref, text="5", fields=["n"]).split("\n", 1)[1]
+
+
+def test_hypothesis_id_in_any_case(make):
+    call = registered(make())
+    case = call("debug_case", action="open", text="symptom").split()[-1]
+    call("debug_case", action="hypothesis", case=case, text="theory")
+    assert call("debug_case", action="status", case=case, hypothesis="h1", status="rejected") == "H1 is rejected"

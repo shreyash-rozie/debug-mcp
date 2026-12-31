@@ -157,7 +157,7 @@ To update, run `git -C ~/debug-mcp pull` and start a new session. To remove it f
 | always on | `debug_sources` | List sources and parameters |
 | always on | `debug_fetch` | Run a script, save a snapshot, return an overview |
 | always on | `debug_query` | Matching records only, with chosen fields |
-| always on | `debug_get` | One record or field, in chunks |
+| always on | `debug_get` | One record or field, in chunks. `find` returns only the parts of a long text around some words |
 | `compare` | `debug_compare` | Differences between two snapshots |
 | `probe` | `debug_probe` | Run real code on dummy data, isolated |
 | `case` | `debug_case` | Theories, verified evidence, final report |

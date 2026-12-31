@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -45,6 +47,25 @@ def dig(value: Any, path: str) -> Any:
         else:
             return MISSING
     return value
+
+
+def leaves(value: Any, path: str = "") -> Iterator[tuple[str, str]]:
+    """Every single value as (path, text), with paths that dig() can follow."""
+    if isinstance(value, (dict, list)):
+        for key, child in value.items() if isinstance(value, dict) else enumerate(value):
+            yield from leaves(child, f"{path}.{key}" if path else str(key))
+    else:
+        yield path, dumps(value)
+
+
+def excerpts(value: Any, wanted: str, around: int, path: str = "") -> Iterator[str]:
+    """Each place where the text occurs, as "path@offset: ...text around it..."."""
+    pattern = re.compile(re.escape(wanted), re.IGNORECASE)
+    for where, full in leaves(value, path):
+        for hit in pattern.finditer(full):
+            start, end = max(hit.start() - around, 0), min(hit.end() + around, len(full))
+            snippet = ("…" if start else "") + full[start:end] + ("…" if end < len(full) else "")
+            yield f"{where}@{start}: {snippet}"
 
 
 def to_time(value: Any) -> datetime | None:

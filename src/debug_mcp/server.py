@@ -23,7 +23,8 @@ scripts, look up only what you need, and find root causes backed by evidence.
 
 Workflow:
 1. debug_sources, then debug_fetch. You get an overview and a snapshot id, not the data.
-2. debug_query with specific filters and fields. debug_get for one record or field. Avoid reading everything.
+2. debug_query with specific filters and fields. debug_get for one record or field; its find option \
+reads only the part of a long text around some words. Avoid reading everything.
 {steps}
 Rules:
 - Never run code that takes actions (bookings, client changes, messages, payments, transfers, database \

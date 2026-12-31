@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import hashlib
+import itertools
 import json
 import time
 from typing import Any
@@ -14,8 +15,9 @@ from .. import runner
 from ..config import Source
 from ..context import Context, add_tool
 from ..errors import DebugError
-from ..query import MAX_RESPONSE, MISSING, clip, describe, dig, dumps, matcher, pack, to_time
+from ..query import MAX_RESPONSE, MISSING, clip, describe, dig, dumps, excerpts, matcher, pack, to_time
 
+MAX_FOUND = 20
 NEEDS_INPUT = 10  # exit code of a script that needs something only a person knows
 
 
@@ -138,7 +140,8 @@ def register(mcp: MCPServer, ctx: Context) -> None:
 
         where: {"path": value} or {"path": {"op": value}}, all must match. ops: eq ne contains in gt gte
         lt lte exists. Paths are dotted ("Result.status") and also open JSON-encoded strings.
-        text: case-insensitive search over the whole record. since/until: ISO times.
+        text: case-insensitive search over the whole record; a hit outside the shown part is quoted.
+        since/until: ISO times.
         fields: paths to show (default: a short preview of all). max_chars: cut each field at this length.
         """
         snap = store.snapshot(snapshot)
@@ -164,22 +167,31 @@ def register(mcp: MCPServer, ctx: Context) -> None:
         rows = []
         for i, record in hits[cursor : cursor + limit]:
             shown = {f: v for f in fields if (v := dig(record, f)) is not MISSING} if fields else record
-            rows.append(f"{snapshot}:{i} " + " | ".join(f"{k}={clip(dumps(v), max_chars)}" for k, v in shown.items()))
+            row = " | ".join(f"{k}={clip(dumps(v), max_chars)}" for k, v in shown.items())
+            if text and text.lower() not in row.lower():
+                row += "".join(f" | match {found}" for found in itertools.islice(excerpts(record, text, 80), 1))
+            rows.append(f"{snapshot}:{i} {row}")
         body, following = pack(rows, cursor, len(hits))
         head = f"{len(hits)} of {len(snap['records'])} records match"
         if following is not None:
             head += f"; more with cursor={following}"
         return f"{head}\n{body}".rstrip()
 
-    def debug_get(ref: str, path: str = "", offset: int = 0) -> str:
+    def debug_get(ref: str, path: str = "", offset: int = 0, find: str = "") -> str:
         """Read one record ("<snapshot>:<number>") or one field in it, in chunks of about 8,000 characters.
 
         A large record without a path returns an outline of its fields. Use path="$" for the full record.
+        find: return only the parts around this text (any case), each as path@offset, instead of the whole value.
         """
         _, record = store.record(ref)
         value = record if path in ("", "$") else dig(record, path)
         if value is MISSING:
             raise DebugError(f"no '{path}' in {ref}; top-level fields: {', '.join(record)}")
+        if find:
+            found = list(excerpts(value, find, 300, "" if path == "$" else path))
+            body, following = pack(found[:MAX_FOUND], 0, len(found))
+            more = "; only the first are shown, so search for a longer text" if following is not None else ""
+            return f"{len(found)} matches in {ref}{more}\n{body}".rstrip()
         full = dumps(value)
         if not path and len(full) > MAX_RESPONSE:
             rows = [f"{k}: {describe(v)}: {clip(dumps(v), 80)}" for k, v in record.items()]

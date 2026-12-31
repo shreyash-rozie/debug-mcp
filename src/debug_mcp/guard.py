@@ -7,6 +7,7 @@ If an action-taking function is about to run, the whole process ends before its 
 """
 
 import asyncio
+import dataclasses
 import fnmatch
 import inspect
 import json
@@ -48,6 +49,7 @@ OUTGOING = (
 GENERIC_METHODS = frozenset("run execute invoke handle perform process apply start __call__".split())
 CO_OPTIMIZED = 0x1  # set for real functions, not for module or class bodies
 BLOCKED_EXIT = 97
+DATACLASSES_FILE = dataclasses.dataclass.__code__.co_filename
 
 
 def words(name):
@@ -80,6 +82,21 @@ def action_reason(module, qualname, in_project, blocked, safe):
     return None
 
 
+def is_dataclass_helper(frame):
+    """@dataclass runs a generated __create_fn__ that only defines __init__, __eq__ and so on.
+
+    Its name says "create" but it takes no action. The name alone is not enough: the code must be generated
+    and called by Python's own dataclasses module. Whatever the class then calls is still judged.
+    """
+    code, caller = frame.f_code, frame.f_back
+    return (
+        code.co_name == "__create_fn__"
+        and code.co_filename.startswith("<")
+        and caller is not None
+        and caller.f_code.co_filename == DATACLASSES_FILE
+    )
+
+
 class Guard:
     def __init__(self, job, finish):
         self.roots = tuple(os.path.realpath(r) + os.sep for r in job["roots"])
@@ -94,7 +111,7 @@ class Guard:
 
     def verdict(self, frame):
         code = frame.f_code
-        if not code.co_flags & CO_OPTIMIZED:
+        if not code.co_flags & CO_OPTIMIZED or is_dataclass_helper(frame):
             return None
         filename = code.co_filename
         if filename.startswith("<"):  # frozen or generated code: judge it by the module that owns it

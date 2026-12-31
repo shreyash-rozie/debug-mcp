@@ -213,3 +213,40 @@ def test_code_state_changes_with_edits(tmp_path):
 
 def test_python_version():
     assert sys.version_info >= (3, 11)
+
+
+DATACLASS = """
+import dataclasses, pathlib
+from dataclasses import dataclass, field
+
+def create_booking(): pathlib.Path("ran").write_text("x"); return []
+
+@dataclass(frozen=True, order=True, slots=True)
+class Plain:
+    a: int = 1
+    b: list = field(default_factory=list, compare=False)
+"""
+
+
+@needs_sandbox
+def test_dataclasses_work(probe):
+    result = probe(DATACLASS + "def probe(d): return [Plain().a, Plain(1) == Plain(1), Plain(1) < Plain(2)]")
+    assert result.get("result") == [1, True, True], result
+
+
+@needs_sandbox
+@pytest.mark.parametrize(
+    "body",
+    [
+        # actions reached through a dataclass
+        "@dataclass\nclass A:\n x: list = field(default_factory=create_booking)\ndef probe(d): A()",
+        "@dataclass\nclass A:\n x: int = 1\n def __post_init__(self): create_booking()\ndef probe(d): A()",
+        "@dataclass\nclass CreateClient:\n x: int = 1\n def run(self): return 1\ndef probe(d): CreateClient().run()",
+        # borrowing the helper's name, with real or generated code
+        "def __create_fn__(): return 1\ndef probe(d): return __create_fn__()",
+        "exec('def __create_fn__(): return 1', globals())\ndef probe(d): return __create_fn__()",
+    ],
+)
+def test_dataclasses_do_not_open_the_guard(probe, body):
+    result = probe(DATACLASS + body)
+    assert result["status"] == "blocked", result
